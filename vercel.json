@@ -1,0 +1,18 @@
+{
+  "projects": [
+    {
+      "name": "lender-frontend",
+      "rootDirectory": "lender-frontend/",
+      "buildCommand": "npm run build",
+      "outputDirectory": "dist",
+      "devCommand": "npm run dev"
+    },
+    {
+      "name": "sme-frontend",
+      "rootDirectory": "sme-frontend/",
+      "buildCommand": "npm run build",
+      "outputDirectory": "dist",
+      "devCommand": "npm run dev"
+    }
+  ]
+}
