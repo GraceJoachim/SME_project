@@ -19,7 +19,7 @@ export default function SmeDetailPage() {
       <SectionHeader
         eyebrow='Individual SME profile'
         title={data.name}
-        description='A lender-facing detail page for business history, model factors, and an explainable recommendation.'
+        description='Business history, model factors, and an explainable recommendation for lending review.'
         action={<div className={`rounded-2xl px-4 py-3 text-sm font-medium ${data.risk === 'Low' ? 'bg-emerald-400/10 text-emerald-200' : data.risk === 'Medium' ? 'bg-amber-400/10 text-amber-200' : 'bg-red-400/10 text-red-200'}`}>{data.recommendation} • {data.risk} risk</div>}
       />
 

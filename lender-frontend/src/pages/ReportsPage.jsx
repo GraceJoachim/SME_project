@@ -15,7 +15,7 @@ export default function ReportsPage() {
       <SectionHeader
         eyebrow='Reports'
         title='Decision-ready summaries and exports'
-        description='Use this page for lender reporting, model monitoring notes, or downloadable PDF/CSV links later.'
+        description='Lender reporting, model monitoring notes, and export-ready summaries.'
         action={<button className='inline-flex items-center gap-2 rounded-2xl bg-blue-500 px-4 py-3 text-sm font-semibold text-white'><Download size={16} /> Export summary</button>}
       />
       <div className='grid gap-5 lg:grid-cols-3'>
