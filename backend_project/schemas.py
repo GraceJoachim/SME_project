@@ -36,10 +36,10 @@ class SmeProfileCreate(BaseModel):
     fullName: str
     email: str
     password: str = Field(..., min_length=4)
-    businessName: str
-    businessType: str
+    businessName: str = ""
+    businessType: str = "General"
     industry: str | None = None
-    yearsInBusiness: int = Field(..., ge=0)
+    yearsInBusiness: int = Field(0, ge=0)
     location: str = "Dar es Salaam"
     ownerName: str | None = None
     phone: str = ""

@@ -61,7 +61,7 @@ export default function AddTransactionPage() {
 
   return (
     <div>
-      {isMock ? (
+      {isMock() ? (
         <div className='mb-4 rounded-lg bg-yellow-500/10 border border-yellow-600/30 p-3 text-sm text-yellow-200'>
           Mock mode is enabled — receipt validation returns placeholder results. Set `VITE_USE_MOCK_DATA=false` in the SME frontend `.env` and restart the dev server to test real OCR.
         </div>
@@ -130,7 +130,7 @@ export default function AddTransactionPage() {
             <button
               type='button'
               onClick={handleValidateReceipt}
-              disabled={!receiptFile || validatingReceipt || (isMock && !forceValidate)}
+              disabled={!receiptFile || validatingReceipt || (isMock() && !forceValidate)}
               className='inline-flex items-center justify-center rounded-2xl bg-slate-800 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50'
             >
               {validatingReceipt ? 'Validating...' : 'Validate receipt'}

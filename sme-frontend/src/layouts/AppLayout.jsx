@@ -1,6 +1,7 @@
 import { Bell, ChevronRight, CircleDollarSign, LayoutDashboard, Lightbulb, ListPlus, Moon, Sun, UserCircle2 } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
+import { useAuth } from '../contexts/AuthContext';
 
 const links = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -13,6 +14,8 @@ const links = [
 
 export default function AppLayout() {
   const { theme, toggleTheme } = useTheme();
+  const { user } = useAuth();
+  const displayName = user?.businessName || user?.ownerName || user?.fullName || 'Your business';
 
   return (
     <div className='min-h-screen bg-grid-soft-light dark:bg-grid-soft'>
@@ -36,17 +39,14 @@ export default function AppLayout() {
               </NavLink>
             ))}
           </nav>
-          <div className='mt-8 rounded-3xl border border-gray-200 dark:border-white/10 bg-gray-100/5 dark:bg-white/5 p-5 text-sm text-gray-600 dark:text-slate-300'>
-            <p className='font-medium text-gray-900 dark:text-white'>Model connection ready</p>
-            <p className='mt-2'>Update <code className='text-teal-600 dark:text-teal-200'>VITE_API_BASE_URL</code> and switch mock mode off to connect your ML backend.</p>
-          </div>
         </aside>
 
         <main className='px-5 py-5 md:px-8 lg:px-10'>
           <div className='mb-8 flex flex-col gap-4 rounded-[28px] border border-gray-200 dark:border-white/10 bg-white/60 dark:bg-slate-950/60 px-6 py-5 shadow-panel backdrop-blur xl:flex-row xl:items-center xl:justify-between'>
             <div>
               <p className='text-sm text-gray-500 dark:text-slate-400'>Welcome back</p>
-              <h2 className='mt-1 text-2xl font-semibold text-gray-900 dark:text-white'>Grace Supply Hub</h2>
+              <h2 className='mt-1 text-2xl font-semibold text-gray-900 dark:text-white'>{displayName}</h2>
+              {user?.email ? <p className='mt-1 text-sm text-gray-500 dark:text-slate-400'>{user.email}</p> : null}
             </div>
             <div className='flex items-center gap-3'>
               <div className='rounded-2xl border border-gray-200 dark:border-white/10 bg-gray-100/5 dark:bg-white/5 px-4 py-3 text-sm text-gray-600 dark:text-slate-300'>Loan outlook: <span className='font-semibold text-emerald-600 dark:text-emerald-300'>Positive</span></div>

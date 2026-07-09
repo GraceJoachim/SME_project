@@ -1,24 +1,59 @@
 import { useState } from 'react';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 
 export default function AuthPage() {
   const [isSignIn, setIsSignIn] = useState(true);
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const { login } = useAuth();
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    setError('');
     if (!email || !password) {
       setError('Please enter email and password.');
       return;
     }
-    login(email);
-    navigate('/dashboard');
+
+    if (!isSignIn) {
+      if (!fullName.trim()) {
+        setError('Please enter your name.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const response = isSignIn
+        ? await api.post('/auth/login', { email, password, role: 'sme' })
+        : await api.post('/auth/signup', {
+          fullName: fullName.trim(),
+          email,
+          password,
+          businessName: fullName.trim(),
+          businessType: 'General',
+          yearsInBusiness: 0,
+        });
+
+      login(response.data.user);
+      navigate('/dashboard');
+    } catch (requestError) {
+      setError(requestError?.response?.data?.detail || 'Authentication failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -50,7 +85,12 @@ export default function AuthPage() {
             {!isSignIn && (
               <label className='block'>
                 <span className='mb-2 block text-sm text-slate-300'>Full name</span>
-                <input className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-3 text-white outline-none ring-0 transition focus:border-teal-400' placeholder='John Doe' />
+                <input
+                  value={fullName}
+                  onChange={(event) => setFullName(event.target.value)}
+                  className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-3 text-white outline-none ring-0 transition focus:border-teal-400'
+                  placeholder='Amina Traders'
+                />
               </label>
             )}
             <label className='block'>
@@ -76,11 +116,17 @@ export default function AuthPage() {
             {!isSignIn && (
               <label className='block'>
                 <span className='mb-2 block text-sm text-slate-300'>Confirm password</span>
-                <input type='password' className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-3 text-white outline-none transition focus:border-teal-400' placeholder='••••••••' />
+                <input
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  type='password'
+                  className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-3 text-white outline-none transition focus:border-teal-400'
+                  placeholder='••••••••'
+                />
               </label>
             )}
-            <button type='submit' className='inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-500 to-cyan-400 px-4 py-3 text-sm font-semibold text-slate-950'>
-              {isSignIn ? 'Continue to dashboard' : 'Create account'} <ArrowRight size={18} />
+            <button type='submit' disabled={loading} className='inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-500 to-cyan-400 px-4 py-3 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-70'>
+              {loading ? 'Please wait...' : isSignIn ? 'Continue to dashboard' : 'Create account'} <ArrowRight size={18} />
             </button>
             {error && <p className='text-sm text-red-400'>{error}</p>}
           </form>

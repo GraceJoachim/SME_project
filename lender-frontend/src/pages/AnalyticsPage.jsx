@@ -20,7 +20,7 @@ export default function AnalyticsPage() {
       <SectionHeader
         eyebrow='Deep analytics'
         title='Behavioral clusters, anomalies, and regional signals'
-        description='This page reflects the more advanced ML story: clustering, anomaly detection, and portfolio diagnostics.'
+        description='Clustering, anomaly detection, and portfolio diagnostics for lender review.'
       />
 
       <div className='grid gap-6 xl:grid-cols-2'>

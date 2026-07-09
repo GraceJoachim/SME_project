@@ -21,7 +21,7 @@ export default function DashboardPage() {
       <SectionHeader
         eyebrow='Executive overview'
         title='Portfolio performance at a glance'
-        description='A clean top-level view of SME population, risk distribution, and recommendation signals for lending teams.'
+        description='A top-level view of SME population, risk distribution, and recommendation signals for lending teams.'
       />
 
       <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-4'>
@@ -70,7 +70,7 @@ export default function DashboardPage() {
       </div>
 
       <div className='mt-6 rounded-3xl border border-white/10 bg-slate-900/75 p-6 shadow-panel'>
-        <SectionHeader eyebrow='Recommendation feed' title='What the portfolio model is suggesting' description='This section is perfect for surfaced policy alerts or LLM-generated portfolio commentary.' />
+        <SectionHeader eyebrow='Recommendation feed' title='What the portfolio model is suggesting' description='Use this space for policy alerts or portfolio commentary from the model.' />
         <div className='grid gap-4 lg:grid-cols-3'>
           {data.recommendations.map((item) => (
             <div key={item} className='rounded-3xl border border-white/10 bg-white/5 p-5 text-sm text-slate-300'>

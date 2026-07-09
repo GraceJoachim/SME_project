@@ -52,6 +52,22 @@ def _public_user(user):
     return {"id": user["id"], "fullName": user["full_name"], "email": user["email"], "role": user["role"]}
 
 
+def _session_user(user):
+    payload = _public_user(user)
+    if user["role"] == "sme":
+        profile = _profile_for_email(user["email"])
+        if profile:
+            payload.update(
+                {
+                    "businessName": profile["business_name"],
+                    "ownerName": profile["owner_name"],
+                    "industry": profile["industry"],
+                    "location": profile["location"],
+                }
+            )
+    return payload
+
+
 def _first_profile():
     return fetch_one(settings, "SELECT * FROM sme_profiles ORDER BY id LIMIT 1")
 
@@ -128,6 +144,20 @@ def _features_from_storage(profile=None):
 def _score_from_storage(profile=None):
     features = _features_from_storage(profile)
     if not features:
+        if profile:
+            return {
+                "score": 0,
+                "probabilityOfDefault": 0.0,
+                "factors": [
+                    {"name": "Payment Timeliness", "value": 0},
+                    {"name": "Delivery Success", "value": 0},
+                    {"name": "Transaction Frequency", "value": 0},
+                    {"name": "Repeat Buyer Ratio", "value": 0},
+                ],
+                "history": [{"month": "Now", "score": 0}],
+                "riskCategory": "Unrated",
+                "recommendation": "Review",
+            }
         return sme_credit_score
     prediction = predict_risk(features, model=model, scaler=scaler)
     return {
@@ -175,7 +205,8 @@ def signup_sme(payload: SmeProfileCreate):
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
     full_name = payload.fullName.strip()
-    business_type = payload.businessType.strip()
+    business_name = (payload.businessName.strip() or full_name)
+    business_type = (payload.businessType.strip() or "General")
     owner_name = (payload.ownerName or payload.fullName).strip()
     user_id = execute_insert(
         settings,
@@ -193,9 +224,9 @@ def signup_sme(payload: SmeProfileCreate):
         """,
         (
             user_id,
-            payload.businessName.strip(),
+            business_name,
             (payload.industry or business_type),
-            payload.yearsInBusiness,
+            payload.yearsInBusiness or 0,
             payload.location,
             owner_name,
             payload.phone,
@@ -204,7 +235,7 @@ def signup_sme(payload: SmeProfileCreate):
         ),
     )
     user = fetch_one(settings, "SELECT * FROM users WHERE id = ?", (user_id,))
-    return {"ok": True, "message": "Account created successfully.", "user": _public_user(user), "profileId": profile_id}
+    return {"ok": True, "message": "Account created successfully.", "user": _session_user(user), "profileId": profile_id}
 
 
 @app.post("/api/auth/lender/signup")
@@ -230,7 +261,7 @@ def login(payload: LoginRequest):
     if user["password_hash"] not in (_hash_password(payload.password), "demo"):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
-    return {"ok": True, "message": "Login successful.", "user": _public_user(user)}
+    return {"ok": True, "message": "Login successful.", "user": _session_user(user)}
 
 
 @app.get("/api/lender/overview")
@@ -302,8 +333,24 @@ def lender_reports_endpoint():
 
 
 @app.get("/api/sme/overview")
-def sme_overview_endpoint():
-    return sme_overview
+def sme_overview_endpoint(x_user_email: str | None = Header(default=None)):
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return sme_overview
+
+    score = _score_from_storage(profile)
+    metrics = [dict(item) for item in sme_overview["metrics"]]
+    if metrics:
+        metrics[1]["value"] = str(score["score"])
+        metrics[1]["delta"] = "New account" if score["score"] == 0 else metrics[1].get("delta", "")
+    return {
+        **sme_overview,
+        "businessName": profile["business_name"],
+        "ownerName": profile["owner_name"],
+        "riskLevel": score.get("riskCategory", sme_overview["riskLevel"]),
+        "score": score["score"],
+        "metrics": metrics,
+    }
 
 
 @app.get("/api/sme/credit-score")
