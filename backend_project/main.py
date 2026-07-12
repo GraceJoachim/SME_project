@@ -1,4 +1,6 @@
-﻿from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+﻿from datetime import date
+
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import hashlib
 
@@ -552,11 +554,22 @@ async def validate_receipt(
     }
 
 
+def _normalized_transaction_payload(payload: TransactionCreate) -> dict:
+    normalized = payload.dict()
+    normalized["amount"] = float(normalized.get("amount") or 0.0)
+    normalized["paymentDate"] = normalized.get("paymentDate") or normalized.get("invoiceDate") or date.today().isoformat()
+    normalized["invoiceDate"] = normalized.get("invoiceDate") or None
+    normalized["notes"] = normalized.get("notes") or ""
+    return normalized
+
+
 @app.post("/api/sme/transactions")
 def create_transaction(payload: TransactionCreate, x_user_email: str | None = Header(default=None)):
     profile = _profile_for_email(x_user_email)
     if not profile:
         raise HTTPException(status_code=404, detail="No SME profile found for this user.")
+
+    normalized_payload = _normalized_transaction_payload(payload)
     profile_id = profile["id"]
     transaction_id = execute_insert(
         settings,
@@ -569,22 +582,22 @@ def create_transaction(payload: TransactionCreate, x_user_email: str | None = He
         """,
         (
             profile_id,
-            payload.counterparty,
-            payload.amount,
-            payload.invoiceDate,
-            payload.paymentDate,
-            payload.supplierId,
-            payload.buyerId,
-            payload.paymentStatus,
-            payload.orderType,
-            payload.deliveryCompleted,
-            payload.notes,
+            normalized_payload["counterparty"],
+            normalized_payload["amount"],
+            normalized_payload["invoiceDate"],
+            normalized_payload["paymentDate"],
+            normalized_payload["supplierId"],
+            normalized_payload["buyerId"],
+            normalized_payload["paymentStatus"],
+            normalized_payload["orderType"],
+            normalized_payload["deliveryCompleted"],
+            normalized_payload["notes"],
         ),
     )
     return {
         "ok": True,
         "message": "Transaction captured successfully.",
-        "transaction": {"id": transaction_id, **payload.dict()},
+        "transaction": {"id": transaction_id, **normalized_payload},
     }
 
 

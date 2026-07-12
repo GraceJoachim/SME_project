@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Extra, Field
+from pydantic import BaseModel, Extra, Field, field_validator
 from typing import Literal
 
 
@@ -17,16 +17,36 @@ class MLInput(BaseModel):
 
 
 class TransactionCreate(BaseModel):
-    counterparty: str
-    amount: float = Field(..., ge=0.0)
+    counterparty: str = ""
+    amount: float = Field(0.0, ge=0.0)
     invoiceDate: str | None = None
-    paymentDate: str
+    paymentDate: str | None = None
     supplierId: str | None = None
     buyerId: str | None = None
     paymentStatus: Literal["Paid", "Late", "Pending", "Defaulted"] = "Paid"
-    orderType: Literal["Distributor", "Supplier", "Retailer"]
+    orderType: Literal["Distributor", "Supplier", "Retailer"] = "Distributor"
     deliveryCompleted: Literal["Yes", "No"] = "Yes"
     notes: str = ""
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def normalize_amount(cls, value):
+        if value is None:
+            return 0.0
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return 0.0
+        return value
+
+    @field_validator("invoiceDate", "paymentDate", mode="before")
+    @classmethod
+    def normalize_optional_dates(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     class Config:
         extra = Extra.ignore
