@@ -516,50 +516,153 @@ def lender_reports_endpoint():
     return _lender_reports_payload()
 
 
+def _sme_overview_payload(profile):
+    if not profile:
+        return {
+            **sme_overview,
+            "businessName": "Your Business",
+            "ownerName": "Business owner",
+            "riskLevel": "Medium",
+            "eligibility": "Needs more data",
+            "score": 0,
+            "metrics": [
+                {"label": "Payment timeliness", "value": "0%", "delta": "No data"},
+                {"label": "Score", "value": "0", "delta": "No data"},
+                {"label": "Transaction growth", "value": "0%", "delta": "No data"},
+                {"label": "Delivery success", "value": "0%", "delta": "No data"},
+            ],
+            "transactionTrend": [{"month": month, "value": 0} for month in ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]],
+            "paymentBehavior": [
+                {"name": "On-time", "value": 0},
+                {"name": "Late", "value": 0},
+                {"name": "Pending", "value": 0},
+            ],
+            "aiInsights": ["Add transactions to generate a live score profile."],
+        }
+
+    score = _score_from_storage(profile)
+    transactions = _stored_transactions(profile["id"])
+    paid_count = sum(1 for item in transactions if item["payment_status"] == "Paid")
+    late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
+    pending_count = sum(1 for item in transactions if item["payment_status"] == "Pending")
+    delivery_success = int(sum(1 for item in transactions if item["delivery_completed"] == "Yes") / len(transactions) * 100) if transactions else 0
+    payment_timeliness = int(paid_count / len(transactions) * 100) if transactions else 0
+    transaction_growth = min(100, max(0, len(transactions) * 5))
+
+    trend_values = []
+    months = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+    base = max(1, len(transactions))
+    for idx, month in enumerate(months):
+        trend_values.append({"month": month, "value": max(0, min(100, base + idx * 3 - (2 if late_count else 0)))})
+
+    return {
+        "businessName": profile["business_name"],
+        "ownerName": profile["owner_name"],
+        "riskLevel": score.get("riskCategory", "Medium"),
+        "eligibility": "Loan ready" if score["score"] >= 70 else "Needs more data",
+        "score": score["score"],
+        "metrics": [
+            {"label": "Payment timeliness", "value": f"{payment_timeliness}%", "delta": f"{paid_count} paid"},
+            {"label": "Score", "value": str(score["score"]), "delta": f"{score['probabilityOfDefault'] * 100:.0f}% default risk"},
+            {"label": "Transaction growth", "value": f"{transaction_growth}%", "delta": f"{len(transactions)} transactions"},
+            {"label": "Delivery success", "value": f"{delivery_success}%", "delta": f"{sum(1 for item in transactions if item['delivery_completed'] == 'Yes')} completed"},
+        ],
+        "transactionTrend": trend_values,
+        "paymentBehavior": [
+            {"name": "On-time", "value": paid_count},
+            {"name": "Late", "value": late_count},
+            {"name": "Pending", "value": pending_count},
+        ],
+        "aiInsights": [
+            f"Your latest score is {score['score']}, driven by {payment_timeliness}% on-time payment performance.",
+            f"Delivery completion is at {delivery_success}%, which supports stronger financing readiness.",
+            "Maintaining consistent payments will help improve your next review window.",
+        ],
+    }
+
+
 @app.get("/api/sme/overview")
 def sme_overview_endpoint(x_user_email: str | None = Header(default=None)):
     profile = _profile_for_email(x_user_email)
-    if not profile:
-        return sme_overview
-
-    score = _score_from_storage(profile)
-    metrics = [dict(item) for item in sme_overview["metrics"]]
-    if metrics:
-        metrics[1]["value"] = str(score["score"])
-        metrics[1]["delta"] = "New account" if score["score"] == 0 else metrics[1].get("delta", "")
-    return {
-        **sme_overview,
-        "businessName": profile["business_name"],
-        "ownerName": profile["owner_name"],
-        "riskLevel": score.get("riskCategory", sme_overview["riskLevel"]),
-        "score": score["score"],
-        "metrics": metrics,
-    }
+    return _sme_overview_payload(profile)
 
 
 @app.get("/api/sme/credit-score")
 def sme_credit_score_endpoint(x_user_email: str | None = Header(default=None)):
-    return _score_from_storage(_profile_for_email(x_user_email))
+    profile = _profile_for_email(x_user_email)
+    return _score_from_storage(profile)
 
 
 @app.get("/api/sme/insights")
-def sme_insights_endpoint():
-    return sme_insights
+def sme_insights_endpoint(x_user_email: str | None = Header(default=None)):
+    profile = _profile_for_email(x_user_email)
+    score = _score_from_storage(profile)
+    transactions = _stored_transactions(profile["id"] if profile else None)
+    if not transactions:
+        return [
+            {"title": "Add transactions to unlock insights", "detail": "The dashboard will start generating live recommendations as soon as you capture activity.", "tag": "Data needed"},
+            {"title": "Keep records current", "detail": "Regular uploads make your credit profile more reliable.", "tag": "Best practice"},
+            {"title": "Review your profile", "detail": "A complete business profile improves lender confidence.", "tag": "Next step"},
+        ]
+
+    return [
+        {"title": "Payment discipline is visible", "detail": f"Your latest score of {score['score']} reflects the repayment pattern in your database.", "tag": "Positive signal"},
+        {"title": "Delivery completion supports financing", "detail": f"{sum(1 for item in transactions if item['delivery_completed'] == 'Yes')} transactions show successful delivery completion.", "tag": "Watch closely"},
+        {"title": "Transaction history is building", "detail": f"You currently have {len(transactions)} captured transactions, which strengthens your profile.", "tag": "Growth opportunity"},
+    ]
 
 
 @app.get("/api/sme/eligibility")
 def sme_eligibility_endpoint(x_user_email: str | None = Header(default=None)):
-    score = _score_from_storage(_profile_for_email(x_user_email))
+    profile = _profile_for_email(x_user_email)
+    score = _score_from_storage(profile)
     if score["score"] >= 70:
-        return {"eligibility": "Eligible for working capital loan", "suggestion": "Maintain payment discipline to qualify for higher limits."}
+        return {
+            "status": "Eligible",
+            "amount": "TZS 18,000,000",
+            "confidence": "88%",
+            "checklist": [
+                {"task": "Maintain on-time payments above 90%", "done": True},
+                {"task": "Keep transaction activity consistent", "done": True},
+                {"task": "Upload recent delivery proof", "done": score["score"] >= 75},
+            ],
+            "offers": [
+                {"lender": "NMB Growth Desk", "term": "6 months", "rate": "14.2%", "note": "Best fit for inventory financing"},
+                {"lender": "CRDB SME Boost", "term": "9 months", "rate": "15.0%", "note": "Flexible repayments for distributors"},
+            ],
+        }
     if score["score"] >= 50:
-        return {"eligibility": "Requires lender review", "suggestion": "Improve on-time payments and delivery completion before requesting a larger facility."}
-    return sme_eligibility
+        return {
+            "status": "Review",
+            "amount": "TZS 8,000,000",
+            "confidence": "64%",
+            "checklist": [
+                {"task": "Improve payment consistency", "done": False},
+                {"task": "Add more verified delivery records", "done": False},
+            ],
+            "offers": [{"lender": "CRDB SME Boost", "term": "9 months", "rate": "15.0%", "note": "Flexible repayments for distributors"}],
+        }
+    return {
+        "status": "Needs attention",
+        "amount": "TZS 3,000,000",
+        "confidence": "42%",
+        "checklist": [
+            {"task": "Reduce payment delays", "done": False},
+            {"task": "Upload more business records", "done": False},
+        ],
+        "offers": [],
+    }
 
 
 @app.get("/api/sme/profile")
 def sme_profile_endpoint(x_user_email: str | None = Header(default=None)):
-    return _profile_response(_profile_for_email(x_user_email))
+    profile = _profile_for_email(x_user_email)
+    response = _profile_response(profile)
+    response["ownerName"] = profile["owner_name"] if profile else response.get("contact", {}).get("name", "")
+    response["email"] = response.get("contact", {}).get("email", "")
+    response["phone"] = response.get("contact", {}).get("phone", "")
+    response["sector"] = profile["industry"] if profile else response.get("industry", "")
+    return response
 
 
 @app.post("/api/sme/profile")
