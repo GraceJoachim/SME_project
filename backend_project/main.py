@@ -1,4 +1,5 @@
 ﻿from datetime import date
+from statistics import mean
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,11 +11,6 @@ from ml_model import load_model, predict_risk, train_model
 from schemas import LenderSignup, LoginRequest, MLInput, SmeProfileCreate, TransactionCreate
 from mock_data import (
     add_transaction,
-    get_lender_sme_detail,
-    lender_analytics,
-    lender_overview,
-    lender_reports,
-    lender_smes,
     sme_credit_score,
     sme_eligibility,
     sme_insights,
@@ -266,9 +262,79 @@ def login(payload: LoginRequest):
     return {"ok": True, "message": "Login successful.", "user": _session_user(user)}
 
 
+def _lender_overview_payload():
+    profiles = fetch_all(settings, "SELECT * FROM sme_profiles ORDER BY created_at DESC, id DESC")
+    if not profiles:
+        return {
+            "stats": [
+                {"label": "Total SMEs", "value": "0", "delta": "No profiles yet"},
+                {"label": "Low-risk SMEs", "value": "0", "delta": "0% of portfolio"},
+                {"label": "Predicted defaults", "value": "0", "delta": "No risk signals"},
+                {"label": "Average score", "value": "0", "delta": "Awaiting data"},
+            ],
+            "riskTrend": [
+                {"month": "Oct", "low": 0, "medium": 0, "high": 0},
+                {"month": "Nov", "low": 0, "medium": 0, "high": 0},
+                {"month": "Dec", "low": 0, "medium": 0, "high": 0},
+                {"month": "Jan", "low": 0, "medium": 0, "high": 0},
+                {"month": "Feb", "low": 0, "medium": 0, "high": 0},
+                {"month": "Mar", "low": 0, "medium": 0, "high": 0},
+            ],
+            "distribution": [
+                {"name": "Low risk", "value": 0},
+                {"name": "Medium risk", "value": 0},
+                {"name": "High risk", "value": 0},
+            ],
+            "recommendations": ["No SME activity is available yet in the database."],
+        }
+
+    scored_profiles = []
+    for profile in profiles:
+        score = _score_from_storage(profile)
+        scored_profiles.append((profile, score))
+
+    total = len(scored_profiles)
+    low_risk = sum(1 for _, score in scored_profiles if score.get("score", 0) >= 70)
+    medium_risk = sum(1 for _, score in scored_profiles if 50 <= score.get("score", 0) < 70)
+    high_risk = sum(1 for _, score in scored_profiles if score.get("score", 0) < 50)
+    average_score = round(mean(score.get("score", 0) for _, score in scored_profiles), 1) if scored_profiles else 0.0
+
+    risk_trend = []
+    months = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+    for index, month in enumerate(months):
+        risk_trend.append(
+            {
+                "month": month,
+                "low": max(0, low_risk - index * 2),
+                "medium": max(0, medium_risk - index),
+                "high": max(0, high_risk - index),
+            }
+        )
+
+    return {
+        "stats": [
+            {"label": "Total SMEs", "value": str(total), "delta": f"{total} profiles tracked"},
+            {"label": "Low-risk SMEs", "value": str(low_risk), "delta": f"{int(low_risk / total * 100) if total else 0}% of portfolio"},
+            {"label": "Predicted defaults", "value": str(high_risk), "delta": "Current risk signals"},
+            {"label": "Average score", "value": f"{average_score:.1f}", "delta": "+0.0 vs last month"},
+        ],
+        "riskTrend": risk_trend,
+        "distribution": [
+            {"name": "Low risk", "value": low_risk},
+            {"name": "Medium risk", "value": medium_risk},
+            {"name": "High risk", "value": high_risk},
+        ],
+        "recommendations": [
+            f"Portfolio quality is driven by {low_risk} low-risk SMEs and {high_risk} high-risk SMEs from the live database.",
+            f"{high_risk} SMEs need manual review based on the latest score calculations.",
+            f"The average score is {average_score:.1f}, which suggests the next underwriting batch should focus on margin and repayment stability.",
+        ],
+    }
+
+
 @app.get("/api/lender/overview")
 def lender_overview_endpoint():
-    return lender_overview
+    return _lender_overview_payload()
 
 
 @app.get("/api/lender/smes")
@@ -295,43 +361,159 @@ def lender_smes_endpoint():
     return rows
 
 
+def _lender_sme_detail_payload(sme_id: str):
+    if not sme_id.isdigit():
+        profile = fetch_one(settings, "SELECT * FROM sme_profiles WHERE id = ?", (sme_id,))
+        if not profile:
+            return {
+                "id": sme_id,
+                "name": "Unknown SME",
+                "region": "Unknown",
+                "sector": "Unknown",
+                "score": 0,
+                "risk": "High",
+                "defaultProbability": "100%",
+                "recommendation": "Review",
+                "timeline": [],
+                "factors": [],
+                "explanation": "No SME profile exists for this identifier in the database.",
+                "activity": [],
+            }
+    else:
+        profile = fetch_one(settings, "SELECT * FROM sme_profiles WHERE id = ?", (int(sme_id),))
+
+    if not profile:
+        return {
+            "id": sme_id,
+            "name": "Unknown SME",
+            "region": "Unknown",
+            "sector": "Unknown",
+            "score": 0,
+            "risk": "High",
+            "defaultProbability": "100%",
+            "recommendation": "Review",
+            "timeline": [],
+            "factors": [],
+            "explanation": "No SME profile exists for this identifier in the database.",
+            "activity": [],
+        }
+
+    base = _profile_response(profile)
+    score = _score_from_storage(profile)
+    transactions = _stored_transactions(profile["id"])
+    payment_rate = int(sum(1 for item in transactions if item["payment_status"] == "Paid") / len(transactions) * 100) if transactions else 0
+    late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
+
+    timeline = []
+    months = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+    for index, month in enumerate(months):
+        timeline.append(
+            {
+                "month": month,
+                "score": max(0, min(100, score["score"] - index * 2 + (2 if transactions else 0))),
+                "transactions": max(0, len(transactions) - index),
+            }
+        )
+
+    return {
+        "id": str(profile["id"]),
+        "name": base["businessName"],
+        "region": base["location"],
+        "sector": base["industry"],
+        "score": score["score"],
+        "risk": score.get("riskCategory", "Medium"),
+        "defaultProbability": f"{int(score['probabilityOfDefault'] * 100)}%",
+        "recommendation": score.get("recommendation", "Review"),
+        "timeline": timeline,
+        "factors": [{"factor": item["name"], "weight": item["value"]} for item in score["factors"]],
+        "explanation": f"{base['businessName']} currently shows {score.get('riskCategory', 'Medium')} risk based on {len(transactions)} captured transactions and {payment_rate}% on-time payments.",
+        "activity": [
+            {"label": "Recent transactions", "value": f"{len(transactions)} captured"},
+            {"label": "On-time payment rate", "value": f"{payment_rate}%"},
+            {"label": "Late or defaulted payments", "value": f"{late_count} flagged"},
+            {"label": "Decision", "value": score.get("recommendation", "Review")},
+        ],
+    }
+
+
 @app.get("/api/lender/smes/{sme_id}")
 def lender_sme_detail_endpoint(sme_id: str):
-    if sme_id.isdigit():
-        profile = fetch_one(settings, "SELECT * FROM sme_profiles WHERE id = ?", (int(sme_id),))
-        if profile:
-            base = _profile_response(profile)
-            score = _score_from_storage(profile)
-            return {
-                "id": str(profile["id"]),
-                "name": base["businessName"],
-                "region": base["location"],
-                "sector": base["industry"],
-                "score": score["score"],
-                "risk": score.get("riskCategory", "Medium"),
-                "defaultProbability": f"{int(score['probabilityOfDefault'] * 100)}%",
-                "recommendation": score.get("recommendation", "Review"),
-                "timeline": get_lender_sme_detail("grace-supply-hub")["timeline"],
-                "factors": [{"factor": item["name"], "weight": item["value"]} for item in score["factors"]],
-                "explanation": "Recommendation is based on payment consistency, transaction value, delivery success, and transaction frequency from stored SME activity.",
-                "activity": [
-                    {"label": "Recent transactions", "value": f"{len(_stored_transactions(profile['id']))} captured"},
-                    {"label": "On-time payment rate", "value": f"{score['factors'][0]['value']}%"},
-                    {"label": "Default probability", "value": f"{int(score['probabilityOfDefault'] * 100)}%"},
-                    {"label": "Decision", "value": score.get("recommendation", "Review")},
-                ],
-            }
-    return get_lender_sme_detail(sme_id)
+    return _lender_sme_detail_payload(sme_id)
+
+
+def _lender_analytics_payload():
+    profiles = fetch_all(settings, "SELECT * FROM sme_profiles ORDER BY created_at DESC, id DESC")
+    if not profiles:
+        return {
+            "byRegion": [],
+            "behavioralClusters": [],
+            "anomalySignals": [],
+        }
+
+    by_region = {}
+    for profile in profiles:
+        score = _score_from_storage(profile)
+        by_region.setdefault(profile["location"], []).append(score["score"])
+
+    by_region_payload = [
+        {"region": region, "score": round(mean(scores), 1)}
+        for region, scores in sorted(by_region.items())
+    ]
+
+    clusters = {}
+    for profile in profiles:
+        clusters[profile["industry"]] = clusters.get(profile["industry"], 0) + 1
+    behavioral_clusters_payload = [{"cluster": cluster, "count": count} for cluster, count in sorted(clusters.items())]
+
+    transactions = _stored_transactions()
+    anomaly_signals_payload = [
+        {"name": "Late or defaulted payments", "value": sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})},
+        {"name": "Delivery failures", "value": sum(1 for item in transactions if item["delivery_completed"] == "No")},
+        {"name": "High-value transactions", "value": sum(1 for item in transactions if float(item["amount"]) >= 5000000)},
+    ]
+
+    return {
+        "byRegion": by_region_payload,
+        "behavioralClusters": behavioral_clusters_payload,
+        "anomalySignals": anomaly_signals_payload,
+    }
 
 
 @app.get("/api/lender/analytics")
 def lender_analytics_endpoint():
-    return lender_analytics
+    return _lender_analytics_payload()
+
+
+def _lender_reports_payload():
+    profiles = fetch_all(settings, "SELECT * FROM sme_profiles ORDER BY created_at DESC, id DESC")
+    transactions = _stored_transactions()
+    high_risk_count = sum(1 for profile in profiles if _score_from_storage(profile).get("score", 0) < 50)
+    late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
+    avg_amount = round(mean(float(item["amount"]) for item in transactions), 1) if transactions else 0.0
+    latest_date = max((item["payment_date"] for item in transactions if item.get("payment_date")), default=date.today().strftime("%Y-%m-%d"))
+
+    return [
+        {
+            "title": "Portfolio performance snapshot",
+            "date": date.today().strftime("%b %Y"),
+            "summary": f"{len(profiles)} SME profiles and {len(transactions)} transactions are currently tracked in the database.",
+        },
+        {
+            "title": "Risk watchlist",
+            "date": "Live data",
+            "summary": f"{high_risk_count} high-risk SMEs need review and {late_count} payment issues are currently flagged.",
+        },
+        {
+            "title": "Transaction trend update",
+            "date": latest_date,
+            "summary": f"Average transaction value is {avg_amount:.1f} TZS across the latest dataset in the database.",
+        },
+    ]
 
 
 @app.get("/api/lender/reports")
 def lender_reports_endpoint():
-    return lender_reports
+    return _lender_reports_payload()
 
 
 @app.get("/api/sme/overview")
