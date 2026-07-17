@@ -10,6 +10,12 @@ export default function AuthPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [businessName, setBusinessName] = useState('');
+  const [industry, setIndustry] = useState('');
+  const [location, setLocation] = useState('');
+  const [phone, setPhone] = useState('');
+  const [yearsInBusiness, setYearsInBusiness] = useState('');
+  const [monthlyRevenue, setMonthlyRevenue] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -42,9 +48,14 @@ export default function AuthPage() {
           fullName: fullName.trim(),
           email,
           password,
-          businessName: fullName.trim(),
-          businessType: 'General',
-          yearsInBusiness: 0,
+          businessName: businessName.trim() || fullName.trim(),
+          businessType: industry || 'General',
+          industry: industry || null,
+          yearsInBusiness: parseInt(yearsInBusiness) || 0,
+          location: location || 'Dar es Salaam',
+          ownerName: fullName.trim(),
+          phone: phone,
+          monthlyRevenue: parseFloat(monthlyRevenue) || 0,
         });
 
       login(response.data.user);
@@ -125,6 +136,47 @@ export default function AuthPage() {
                 />
               </label>
             )}
+
+            {!isSignIn && (
+              <div className='border-t border-white/10 pt-4 mt-4'>
+                <p className='text-sm font-medium text-slate-300 mb-3'>Business Details</p>
+                <div className='grid grid-cols-2 gap-3'>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Business name</span>
+                    <input value={businessName} onChange={(e) => setBusinessName(e.target.value)} className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400' placeholder='Your Business Ltd' />
+                  </label>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Industry</span>
+                    <select value={industry} onChange={(e) => setIndustry(e.target.value)} className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400'>
+                      <option className='bg-slate-950' value=''>Select industry</option>
+                      <option className='bg-slate-950' value='Wholesale'>Wholesale</option>
+                      <option className='bg-slate-950' value='Retail'>Retail</option>
+                      <option className='bg-slate-950' value='Agri supply'>Agri supply</option>
+                      <option className='bg-slate-950' value='Distribution'>Distribution</option>
+                      <option className='bg-slate-950' value='Manufacturing'>Manufacturing</option>
+                      <option className='bg-slate-950' value='Services'>Services</option>
+                    </select>
+                  </label>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Location</span>
+                    <input value={location} onChange={(e) => setLocation(e.target.value)} className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400' placeholder='Dar es Salaam' />
+                  </label>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Phone number</span>
+                    <input value={phone} onChange={(e) => setPhone(e.target.value)} className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400' placeholder='+255 6XX XXX XXX' />
+                  </label>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Years in business</span>
+                    <input value={yearsInBusiness} onChange={(e) => setYearsInBusiness(e.target.value)} type='number' min='0' className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400' placeholder='0' />
+                  </label>
+                  <label className='block'>
+                    <span className='mb-1 block text-xs text-slate-400'>Monthly revenue (TZS)</span>
+                    <input value={monthlyRevenue} onChange={(e) => setMonthlyRevenue(e.target.value)} type='number' min='0' className='w-full rounded-2xl border border-white/10 bg-slate-950/70 px-4 py-2.5 text-sm text-white outline-none transition focus:border-teal-400' placeholder='0' />
+                  </label>
+                </div>
+              </div>
+            )}
+
             <button type='submit' disabled={loading} className='inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-500 to-cyan-400 px-4 py-3 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-70'>
               {loading ? 'Please wait...' : isSignIn ? 'Continue to dashboard' : 'Create account'} <ArrowRight size={18} />
             </button>

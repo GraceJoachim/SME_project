@@ -1,5 +1,4 @@
 import axios from 'axios';
-import { eligibility, insights, overview, profile, scoreBreakdown } from '../data/mockData';
 
 const getStoredUser = () => {
   try {
@@ -9,20 +8,16 @@ const getStoredUser = () => {
   }
 };
 
-const shouldUseMock = () => import.meta.env.VITE_USE_MOCK_DATA !== 'false' && !getStoredUser();
-export const isMock = () => shouldUseMock();
-
 export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
-  timeout: 10000,
+  timeout: 15000,
 });
 
 api.interceptors.request.use((config) => {
   const user = getStoredUser();
   if (user?.email) {
-    const headers = typeof config.headers?.toJSON === 'function' ? config.headers.toJSON() : (config.headers || {});
     config.headers = {
-      ...headers,
+      ...config.headers,
       'X-User-Email': user.email,
     };
   }
@@ -37,36 +32,32 @@ api.interceptors.response.use(
   }
 );
 
-const wait = (payload) => new Promise((resolve) => setTimeout(() => resolve(payload), 250));
-
 export const smeApi = {
-  getOverview: () => shouldUseMock() ? wait(overview) : api.get('/sme/overview').then((r) => r.data),
-  getCreditScore: () => shouldUseMock() ? wait(scoreBreakdown) : api.get('/sme/credit-score').then((r) => r.data),
-  getInsights: () => shouldUseMock() ? wait(insights) : api.get('/sme/insights').then((r) => r.data),
-  getEligibility: () => shouldUseMock() ? wait(eligibility) : api.get('/sme/eligibility').then((r) => r.data),
-  getProfile: () => shouldUseMock() ? wait(profile) : api.get('/sme/profile').then((r) => r.data),
-  getTransactions: () => shouldUseMock() ? wait([]) : api.get('/sme/transactions').then((r) => r.data),
-  createTransaction: (payload) => shouldUseMock() ? wait({ ok: true, message: 'Transaction captured', payload }) : api.post('/sme/transactions', payload).then((r) => r.data),
-  validateReceipt: (file, fields = {}, force = false) => {
-    if (shouldUseMock() && !force) {
-      return wait({
-        ok: true,
-        message: 'Receipt parsed successfully',
-        parsed: {
-          counterparty: 'Parsed customer name',
-          amount: 1450000,
-          paymentDate: '2026-05-15',
-          orderType: 'Distributor',
-          deliveryCompleted: 'Yes',
-          notes: 'Receipt data was extracted as a proof-of-payment placeholder.',
-          filename: file?.name || 'receipt.pdf',
-          sizeBytes: file?.size || 0,
-        },
-        matches: fields ? { amount: true, paymentDate: true, counterparty: true } : {},
-        matchScore: fields ? 100 : null,
-      });
-    }
+  getOverview: () => api.get('/sme/overview').then((r) => r.data),
 
+  getCreditScore: () => api.get('/sme/credit-score').then((r) => r.data),
+
+  getInsights: () => api.get('/sme/insights').then((r) => r.data),
+
+  getEligibility: () => api.get('/sme/eligibility').then((r) => r.data),
+
+  getProfile: () => api.get('/sme/profile').then((r) => r.data),
+
+  getTransactions: () => api.get('/sme/transactions').then((r) => r.data),
+
+  getTransaction: (id) => api.get(`/sme/transactions/${id}`).then((r) => r.data),
+
+  createTransaction: (payload) => api.post('/sme/transactions', payload).then((r) => r.data),
+
+  updateTransaction: (id, payload) => api.put(`/sme/transactions/${id}`, payload).then((r) => r.data),
+
+  deleteTransaction: (id) => api.delete(`/sme/transactions/${id}`).then((r) => r.data),
+
+  getBorrowingCapacity: () => api.get('/sme/borrowing-capacity').then((r) => r.data),
+
+  getLoanRecommendation: () => api.get('/sme/loan-recommendation').then((r) => r.data),
+
+  validateReceipt: (file, fields = {}) => {
     const formData = new FormData();
     formData.append('receipt', file);
     Object.keys(fields || {}).forEach((k) => {
@@ -74,4 +65,15 @@ export const smeApi = {
     });
     return api.post('/sme/transactions/validate-receipt', formData).then((r) => r.data);
   },
+
+  // New ML-powered endpoints
+  getMLOverview: () => api.get('/sme/ml/overview').then((r) => r.data),
+
+  getRecommendations: () => api.get('/sme/ml/recommendations').then((r) => r.data),
+
+  getFraudCheck: (transactionId) => api.get(`/sme/ml/fraud-check/${transactionId}`).then((r) => r.data),
+
+  getMLModels: () => api.get('/ml/models').then((r) => r.data),
+
+  getMLHealth: () => api.get('/ml/health').then((r) => r.data),
 };

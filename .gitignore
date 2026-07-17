@@ -18,3 +18,25 @@ coverage/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Build outputs
+.vite/
+dist/
+build/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Uploads
+backend_project/uploads/
+uploads/
+
+# Media files
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.pdf

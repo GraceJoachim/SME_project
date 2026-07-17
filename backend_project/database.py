@@ -43,6 +43,11 @@ def init_db(settings: Any) -> None:
                 phone TEXT,
                 monthly_revenue REAL NOT NULL DEFAULT 0,
                 default_history INTEGER NOT NULL DEFAULT 0,
+                median_transaction REAL NOT NULL DEFAULT 0,
+                recommended_loan REAL NOT NULL DEFAULT 0,
+                loan_confidence REAL NOT NULL DEFAULT 0,
+                risk_level TEXT NOT NULL DEFAULT 'Medium',
+                transaction_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
@@ -70,6 +75,9 @@ def init_db(settings: Any) -> None:
                 order_type TEXT NOT NULL,
                 delivery_completed TEXT NOT NULL DEFAULT 'Yes',
                 notes TEXT,
+                receipt_number TEXT,
+                receipt_storage_path TEXT,
+                ocr_data TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(sme_profile_id) REFERENCES sme_profiles(id)
             );

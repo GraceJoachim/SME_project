@@ -1,11 +1,12 @@
-import { Bell, ChevronRight, CircleDollarSign, LayoutDashboard, Lightbulb, ListPlus, Moon, Sun, UserCircle2 } from 'lucide-react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { Bell, ChevronRight, CircleDollarSign, LayoutDashboard, Lightbulb, ListPlus, LogOut, Moon, Sun, UserCircle2 } from 'lucide-react';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 
 const links = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/transactions/new', label: 'Add Transaction', icon: ListPlus },
+  { to: '/transactions', label: 'Transactions', icon: ListPlus },
+  { to: '/transactions/new', label: 'Add Transaction', icon: ChevronRight },
   { to: '/credit-score', label: 'Credit Score', icon: CircleDollarSign },
   { to: '/insights', label: 'Score Insights', icon: Lightbulb },
   { to: '/loan-eligibility', label: 'Loan Eligibility', icon: ChevronRight },
@@ -14,8 +15,14 @@ const links = [
 
 export default function AppLayout() {
   const { theme, toggleTheme } = useTheme();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const displayName = user?.businessName || user?.ownerName || user?.fullName || 'Your business';
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login');
+  };
 
   return (
     <div className='min-h-screen bg-grid-soft-light dark:bg-grid-soft'>
@@ -55,6 +62,9 @@ export default function AppLayout() {
               </button>
               <button className='rounded-2xl border border-gray-200 dark:border-white/10 bg-gray-100/5 dark:bg-white/5 p-3 text-gray-600 dark:text-slate-300 transition-all duration-200 hover:bg-gray-200/10 dark:hover:bg-white/10 hover:text-gray-900 dark:hover:text-white hover:scale-105 focus:outline-none focus:ring-2 focus:ring-teal-500'>
                 <Bell size={18} />
+              </button>
+              <button onClick={handleLogout} className='rounded-2xl border border-red-400/20 bg-red-500/10 p-3 text-red-300 transition-all duration-200 hover:bg-red-500/20 hover:text-red-200 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-red-500' title='Sign out'>
+                <LogOut size={18} />
               </button>
             </div>
           </div>

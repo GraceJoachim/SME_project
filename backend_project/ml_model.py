@@ -34,15 +34,72 @@ def load_model(settings: Any) -> Tuple[Optional[Any], Optional[Any]]:
 
 
 def fallback_probability(payload: Dict[str, Any]) -> float:
-    score = 0.35
-    if payload.get("payment_delay_days", 0) > 10:
-        score += 0.15
-    if payload.get("transaction_consistency", 1.0) < 0.5:
-        score += 0.15
-    if payload.get("delivery_success_rate", 1.0) < 0.7:
-        score += 0.1
-    score += max(0.0, min(0.15, (payload.get("region_risk_level", 1) - 1) * 0.02))
-    return float(min(0.95, max(0.05, score)))
+    """Realistic default probability scoring using multiple weighted factors.
+    
+    Lower score = lower risk (better). Uses business fundamentals:
+    - Payment delays: 0-30 days = low risk, 30+ days = high risk
+    - Transaction consistency: how reliable the business is
+    - Delivery success: proof of service completion
+    - Frequency: more transactions = more data = more confidence
+    - Complaint rate: customer satisfaction indicator
+    - Regional risk: known economic factors
+    """
+    # Start with low baseline risk (5%)
+    base_risk = 0.05
+    
+    # Payment delay impact (most important factor)
+    delay_days = payload.get("payment_delay_days", 0)
+    if delay_days <= 3:
+        delay_factor = 0.0  # Excellent
+    elif delay_days <= 7:
+        delay_factor = 0.10  # Good
+    elif delay_days <= 15:
+        delay_factor = 0.20  # Fair
+    elif delay_days <= 30:
+        delay_factor = 0.35  # Concerning
+    else:
+        delay_factor = 0.50  # High risk
+    
+    # Transaction consistency (how regular are the amounts)
+    consistency = payload.get("transaction_consistency", 1.0)
+    if consistency >= 0.9:
+        consistency_factor = 0.0  # Very stable
+    elif consistency >= 0.7:
+        consistency_factor = 0.08
+    elif consistency >= 0.5:
+        consistency_factor = 0.15
+    else:
+        consistency_factor = 0.25  # Erratic
+    
+    # Delivery success rate
+    delivery = payload.get("delivery_success_rate", 1.0)
+    delivery_factor = max(0.0, (1.0 - delivery) * 0.30)
+    
+    # Transaction frequency (more data = better assessment)
+    frequency = payload.get("transaction_frequency", 0)
+    if frequency >= 50:
+        freq_factor = -0.05  # Bonus for lots of data
+    elif frequency >= 20:
+        freq_factor = -0.02
+    elif frequency >= 10:
+        freq_factor = 0.0
+    elif frequency >= 5:
+        freq_factor = 0.05
+    else:
+        freq_factor = 0.10  # Penalty for very few transactions
+    
+    # Complaint rate (inverted - higher complaints = higher risk)
+    complaint = payload.get("complaint_rate", 0.0)
+    complaint_factor = min(0.20, complaint * 0.50)
+    
+    # Regional risk level
+    region_risk = payload.get("region_risk_level", 1)
+    region_factor = max(0.0, (region_risk - 1) * 0.03)
+    
+    # Calculate final probability
+    prob = base_risk + delay_factor + consistency_factor + delivery_factor + freq_factor + complaint_factor + region_factor
+    
+    return float(max(0.01, min(0.95, prob)))
 
 
 def format_prediction(score: int, prob: float) -> Dict[str, Any]:

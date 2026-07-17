@@ -1,14 +1,25 @@
 ﻿from datetime import date
-from statistics import mean
+from statistics import mean, median
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 import hashlib
 
 from config import Settings
-from database import execute_insert, fetch_all, fetch_one, init_db, seed_demo_data
+from database import execute_insert, fetch_all, fetch_one, init_db, seed_demo_data, sqlite_connection
 from ml_model import load_model, predict_risk, train_model
-from schemas import LenderSignup, LoginRequest, MLInput, SmeProfileCreate, TransactionCreate
+from ml.registry.model_loader import model_loader
+from ml.pipelines.prediction_pipeline import PredictionPipeline
+from schemas import (
+    LenderSignup,
+    LoginRequest,
+    MLInput,
+    SmeProfileCreate,
+    TransactionCreate,
+    TransactionUpdate,
+    BorrowingCapacityResponse,
+    LoanRecommendationResponse,
+)
 from mock_data import (
     add_transaction,
     sme_credit_score,
@@ -29,7 +40,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Load legacy model (keep for backward compatibility)
 model, scaler = load_model(settings)
+
+# Initialize new ML infrastructure
+prediction_pipeline = PredictionPipeline()
+model_loader.load_all_models()
 
 
 @app.on_event("startup")
@@ -40,6 +56,14 @@ def startup() -> None:
 
 def _money(value: float) -> str:
     return f"TZS {value / 1_000_000:.1f}M"
+
+
+def _format_currency(value: float) -> str:
+    if value >= 1_000_000:
+        return f"TZS {value / 1_000_000:.1f}M"
+    elif value >= 1_000:
+        return f"TZS {value / 1_000:,.0f}K"
+    return f"TZS {value:,.0f}"
 
 
 def _hash_password(password: str) -> str:
@@ -118,6 +142,174 @@ def _profile_response(profile):
     }
 
 
+def _compute_median_transaction_value(transactions) -> float:
+    """Calculate the median transaction value from a list of transactions."""
+    if not transactions:
+        return 0.0
+    amounts = sorted([float(item["amount"]) for item in transactions])
+    return median(amounts)
+
+
+def _compute_loan_metrics(transactions, profile=None):
+    """Calculate borrowing capacity based on median transaction value and other indicators."""
+    if not transactions:
+        return {
+            "recommended_loan": 0,
+            "max_borrowing_limit": 0,
+            "confidence_score": 0,
+            "median_transaction_value": 0,
+            "transaction_count": 0,
+            "cash_flow": 0,
+            "business_turnover": 0,
+            "revenue_stability": 0,
+            "factors": [],
+        }
+
+    amounts = [float(item["amount"]) for item in transactions]
+    median_val = median(sorted(amounts))
+    total_turnover = sum(amounts)
+    tx_count = len(transactions)
+    paid_count = sum(1 for item in transactions if item["payment_status"] == "Paid")
+    on_time_rate = paid_count / tx_count if tx_count > 0 else 0
+
+    # Calculate revenue stability (coefficient of variation - lower is more stable)
+    mean_val = mean(amounts) if amounts else 0
+    if mean_val > 0 and len(amounts) > 1:
+        variance = sum((x - mean_val) ** 2 for x in amounts) / len(amounts)
+        std_dev = variance ** 0.5
+        cv = std_dev / mean_val
+        revenue_stability = max(0, min(100, (1 - cv) * 100))
+    else:
+        revenue_stability = 50 if len(amounts) == 1 else 0
+
+    # Estimate monthly cash flow
+    monthly_estimate = total_turnover / max(1, tx_count) * 4  # rough monthly estimate
+
+    # Confidence score based on transaction count and consistency
+    count_score = min(100, tx_count * 10)  # 10 points per transaction, max 100
+    stability_score = revenue_stability
+    payment_score = on_time_rate * 100
+    confidence_score = (count_score * 0.4 + stability_score * 0.3 + payment_score * 0.3)
+
+    # Recommended loan based on median transaction value
+    # A business can typically borrow 1-3x their median transaction value
+    # Adjusted by confidence score
+    if tx_count <= 3:
+        multiplier = 0.8  # low history = conservative
+    elif tx_count <= 10:
+        multiplier = 1.2
+    elif tx_count <= 30:
+        multiplier = 1.5
+    else:
+        multiplier = 2.0
+
+    recommended_loan = median_val * multiplier * (confidence_score / 100)
+    max_borrowing_limit = recommended_loan * 1.3  # 30% headroom
+
+    return {
+        "recommended_loan": round(recommended_loan, 0),
+        "max_borrowing_limit": round(max_borrowing_limit, 0),
+        "confidence_score": round(confidence_score, 1),
+        "median_transaction_value": round(median_val, 0),
+        "transaction_count": tx_count,
+        "cash_flow": round(monthly_estimate, 0),
+        "business_turnover": round(total_turnover, 0),
+        "revenue_stability": round(revenue_stability, 1),
+        "factors": [
+            {"name": "Transaction Count", "value": min(100, tx_count * 10), "description": f"{tx_count} transactions recorded"},
+            {"name": "Revenue Stability", "value": round(revenue_stability, 0), "description": f"{revenue_stability:.1f}% stability score"},
+            {"name": "Payment Consistency", "value": round(on_time_rate * 100, 0), "description": f"{on_time_rate*100:.0f}% on-time payments"},
+            {"name": "Median Transaction", "value": min(100, median_val / 100000), "description": _format_currency(median_val)},
+        ],
+    }
+
+
+def _assess_risk_category(profile, transactions, loan_metrics):
+    """Separate risk assessment from loan eligibility.
+    
+    Risk factors: business age, payment behavior, document verification,
+    business stability, transaction consistency, customer diversity, supplier diversity.
+    """
+    if not profile or not transactions:
+        return {
+            "risk_category": "High",
+            "risk_reason": "Insufficient data to assess risk.",
+            "risk_score": 0,
+        }
+
+    tx_count = len(transactions)
+    amounts = [float(item["amount"]) for item in transactions]
+    paid_count = sum(1 for item in transactions if item["payment_status"] == "Paid")
+    late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
+    delivered_count = sum(1 for item in transactions if item["delivery_completed"] == "Yes")
+    on_time_rate = paid_count / tx_count if tx_count > 0 else 0
+    delivery_rate = delivered_count / tx_count if tx_count > 0 else 0
+
+    # Customer diversity (unique counterparties)
+    unique_counterparties = len({item["counterparty"] for item in transactions})
+    customer_diversity = min(100, unique_counterparties * 15)
+
+    # Business age (years in business)
+    years_in_business = profile.get("years_in_business", 0)
+    age_score = min(100, years_in_business * 15)
+
+    # Transaction consistency (variance in amounts)
+    if len(amounts) > 1:
+        mean_val = mean(amounts)
+        variance = sum((x - mean_val) ** 2 for x in amounts) / len(amounts)
+        std_dev = variance ** 0.5
+        cv = std_dev / mean_val if mean_val > 0 else 1
+        consistency_score = max(0, min(100, (1 - min(cv, 2) / 2) * 100))
+    else:
+        consistency_score = 30 if tx_count == 1 else 0
+
+    # Payment behavior score
+    payment_score = on_time_rate * 100
+
+    # Composite risk score (lower = riskier)
+    risk_components = {
+        "business_age": age_score * 0.15,
+        "payment_behavior": payment_score * 0.25,
+        "transaction_consistency": consistency_score * 0.15,
+        "customer_diversity": customer_diversity * 0.10,
+        "delivery_success": delivery_rate * 100 * 0.15,
+        "transaction_count": min(100, tx_count * 8) * 0.10,
+        "default_history": (100 if not profile.get("default_history") else 30) * 0.10,
+    }
+    overall_risk_score = sum(risk_components.values())
+
+    if overall_risk_score >= 70:
+        risk_category = "Low"
+        if tx_count <= 5:
+            risk_reason = f"Business shows positive indicators but has only {tx_count} recorded transactions. More history needed for full confidence."
+        else:
+            risk_reason = f"Business has {tx_count} transactions with {on_time_rate*100:.0f}% on-time payment rate and {delivery_rate*100:.0f}% delivery success."
+    elif overall_risk_score >= 45:
+        risk_category = "Medium"
+        risk_reason = f"Mixed risk signals: {late_count} late payments out of {tx_count} transactions, {unique_counterparties} unique customers."
+    else:
+        risk_category = "High"
+        if tx_count <= 3:
+            risk_reason = f"Business has only {tx_count} recorded transactions. Insufficient historical evidence for reliable assessment."
+        elif late_count > paid_count:
+            risk_reason = f"More late/defaulted payments ({late_count}) than on-time payments ({paid_count}). High default risk."
+        else:
+            risk_reason = f"Low payment consistency ({on_time_rate*100:.0f}%) and limited business history ({years_in_business} years)."
+
+    return {
+        "risk_category": risk_category,
+        "risk_reason": risk_reason,
+        "risk_score": round(overall_risk_score, 1),
+        "risk_factors": [
+            {"name": "Business Age", "value": age_score, "detail": f"{years_in_business} years in business"},
+            {"name": "Payment Behavior", "value": round(payment_score, 0), "detail": f"{on_time_rate*100:.0f}% on-time payments"},
+            {"name": "Transaction Consistency", "value": round(consistency_score, 0), "detail": f"{tx_count} total transactions"},
+            {"name": "Customer Diversity", "value": customer_diversity, "detail": f"{unique_counterparties} unique customers"},
+            {"name": "Delivery Success", "value": round(delivery_rate * 100, 0), "detail": f"{delivery_rate*100:.0f}% delivery completion"},
+        ],
+    }
+
+
 def _features_from_storage(profile=None):
     profile = profile or _first_profile()
     transactions = _stored_transactions(profile["id"] if profile else None)
@@ -126,7 +318,8 @@ def _features_from_storage(profile=None):
 
     paid_count = sum(1 for item in transactions if item["payment_status"] == "Paid")
     delivered_count = sum(1 for item in transactions if item["delivery_completed"] == "Yes")
-    avg_amount = sum(float(item["amount"]) for item in transactions) / len(transactions)
+    amounts = [float(item["amount"]) for item in transactions]
+    avg_amount = mean(amounts) if amounts else 0
     return {
         "payment_delay_days": 7 if paid_count / len(transactions) >= 0.7 else 18,
         "transaction_consistency": paid_count / len(transactions),
@@ -291,13 +484,16 @@ def _lender_overview_payload():
     scored_profiles = []
     for profile in profiles:
         score = _score_from_storage(profile)
-        scored_profiles.append((profile, score))
+        transactions = _stored_transactions(profile["id"])
+        loan_metrics = _compute_loan_metrics(transactions, profile)
+        risk_assessment = _assess_risk_category(profile, transactions, loan_metrics)
+        scored_profiles.append((profile, score, loan_metrics, risk_assessment))
 
     total = len(scored_profiles)
-    low_risk = sum(1 for _, score in scored_profiles if score.get("score", 0) >= 70)
-    medium_risk = sum(1 for _, score in scored_profiles if 50 <= score.get("score", 0) < 70)
-    high_risk = sum(1 for _, score in scored_profiles if score.get("score", 0) < 50)
-    average_score = round(mean(score.get("score", 0) for _, score in scored_profiles), 1) if scored_profiles else 0.0
+    low_risk = sum(1 for _, _, _, ra in scored_profiles if ra["risk_category"] == "Low")
+    medium_risk = sum(1 for _, _, _, ra in scored_profiles if ra["risk_category"] == "Medium")
+    high_risk = sum(1 for _, _, _, ra in scored_profiles if ra["risk_category"] == "High")
+    average_confidence = round(mean(lm["confidence_score"] for _, _, lm, _ in scored_profiles), 1) if scored_profiles else 0.0
 
     risk_trend = []
     months = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
@@ -311,12 +507,14 @@ def _lender_overview_payload():
             }
         )
 
+    total_loan_value = sum(lm["recommended_loan"] for _, _, lm, _ in scored_profiles)
+
     return {
         "stats": [
             {"label": "Total SMEs", "value": str(total), "delta": f"{total} profiles tracked"},
             {"label": "Low-risk SMEs", "value": str(low_risk), "delta": f"{int(low_risk / total * 100) if total else 0}% of portfolio"},
-            {"label": "Predicted defaults", "value": str(high_risk), "delta": "Current risk signals"},
-            {"label": "Average score", "value": f"{average_score:.1f}", "delta": "+0.0 vs last month"},
+            {"label": "Total Lending Capacity", "value": _format_currency(total_loan_value), "delta": "Across all SMEs"},
+            {"label": "Avg Confidence", "value": f"{average_confidence:.1f}%", "delta": "Loan recommendation confidence"},
         ],
         "riskTrend": risk_trend,
         "distribution": [
@@ -325,9 +523,9 @@ def _lender_overview_payload():
             {"name": "High risk", "value": high_risk},
         ],
         "recommendations": [
-            f"Portfolio quality is driven by {low_risk} low-risk SMEs and {high_risk} high-risk SMEs from the live database.",
-            f"{high_risk} SMEs need manual review based on the latest score calculations.",
-            f"The average score is {average_score:.1f}, which suggests the next underwriting batch should focus on margin and repayment stability.",
+            f"Portfolio has {low_risk} low-risk, {medium_risk} medium-risk, and {high_risk} high-risk SMEs.",
+            f"Total recommended lending capacity across all SMEs: {_format_currency(total_loan_value)}.",
+            f"Average loan confidence score is {average_confidence:.1f}% across the portfolio.",
         ],
     }
 
@@ -346,16 +544,23 @@ def lender_smes_endpoint():
     rows = []
     for profile in profiles:
         score = _score_from_storage(profile)
+        transactions = _stored_transactions(profile["id"])
+        loan_metrics = _compute_loan_metrics(transactions, profile)
+        risk_assessment = _assess_risk_category(profile, transactions, loan_metrics)
         rows.append(
             {
-            "id": str(profile["id"]),
-            "name": profile["business_name"],
-            "region": profile["location"],
-            "sector": profile["industry"],
-            "score": score["score"],
-            "risk": score.get("riskCategory", "Medium"),
-            "defaultProbability": f"{int(score['probabilityOfDefault'] * 100)}%",
-            "recommendation": score.get("recommendation", "Review"),
+                "id": str(profile["id"]),
+                "name": profile["business_name"],
+                "region": profile["location"],
+                "sector": profile["industry"],
+                "score": score["score"],
+                "risk": risk_assessment["risk_category"],
+                "defaultProbability": f"{int(score['probabilityOfDefault'] * 100)}%",
+                "recommendation": score.get("recommendation", "Review"),
+                "recommendedLoan": loan_metrics["recommended_loan"],
+                "confidence": loan_metrics["confidence_score"],
+                "medianTransaction": loan_metrics["median_transaction_value"],
+                "transactionCount": loan_metrics["transaction_count"],
             }
         )
     return rows
@@ -378,6 +583,10 @@ def _lender_sme_detail_payload(sme_id: str):
                 "factors": [],
                 "explanation": "No SME profile exists for this identifier in the database.",
                 "activity": [],
+                "loanRecommendation": None,
+                "riskAssessment": None,
+                "transactions": [],
+                "ocrDocuments": [],
             }
     else:
         profile = fetch_one(settings, "SELECT * FROM sme_profiles WHERE id = ?", (int(sme_id),))
@@ -396,11 +605,18 @@ def _lender_sme_detail_payload(sme_id: str):
             "factors": [],
             "explanation": "No SME profile exists for this identifier in the database.",
             "activity": [],
+            "loanRecommendation": None,
+            "riskAssessment": None,
+            "transactions": [],
+            "ocrDocuments": [],
         }
 
     base = _profile_response(profile)
     score = _score_from_storage(profile)
     transactions = _stored_transactions(profile["id"])
+    loan_metrics = _compute_loan_metrics(transactions, profile)
+    risk_assessment = _assess_risk_category(profile, transactions, loan_metrics)
+
     payment_rate = int(sum(1 for item in transactions if item["payment_status"] == "Paid") / len(transactions) * 100) if transactions else 0
     late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
 
@@ -415,24 +631,79 @@ def _lender_sme_detail_payload(sme_id: str):
             }
         )
 
+    # Build AI recommendation text
+    if risk_assessment["risk_category"] == "High" and loan_metrics["median_transaction_value"] > 0:
+        recommendation_text = (
+            f"High Risk - Reason: {risk_assessment['risk_reason']}. "
+            f"Median Transaction: {_format_currency(loan_metrics['median_transaction_value'])}. "
+            f"Recommended Loan: {_format_currency(loan_metrics['recommended_loan'])}. "
+            f"Recommendation: Monitor business activity for another 3 months before increasing loan limit."
+        )
+    elif risk_assessment["risk_category"] == "Low":
+        recommendation_text = (
+            f"Low Risk - {risk_assessment['risk_reason']}. "
+            f"Median Transaction: {_format_currency(loan_metrics['median_transaction_value'])}. "
+            f"Recommended Loan: {_format_currency(loan_metrics['recommended_loan'])}. "
+            f"Loan Confidence: {loan_metrics['confidence_score']:.0f}%. "
+            f"Recommendation: Proceed with loan at recommended amount."
+        )
+    else:
+        recommendation_text = (
+            f"{risk_assessment['risk_category']} Risk - {risk_assessment['risk_reason']}. "
+            f"Median Transaction: {_format_currency(loan_metrics['median_transaction_value'])}. "
+            f"Recommended Loan: {_format_currency(loan_metrics['recommended_loan'])}. "
+            f"Recommendation: Review manually before proceeding."
+        )
+
     return {
         "id": str(profile["id"]),
         "name": base["businessName"],
         "region": base["location"],
         "sector": base["industry"],
         "score": score["score"],
-        "risk": score.get("riskCategory", "Medium"),
+        "risk": risk_assessment["risk_category"],
+        "riskReason": risk_assessment["risk_reason"],
+        "riskFactors": risk_assessment["risk_factors"],
         "defaultProbability": f"{int(score['probabilityOfDefault'] * 100)}%",
         "recommendation": score.get("recommendation", "Review"),
         "timeline": timeline,
         "factors": [{"factor": item["name"], "weight": item["value"]} for item in score["factors"]],
-        "explanation": f"{base['businessName']} currently shows {score.get('riskCategory', 'Medium')} risk based on {len(transactions)} captured transactions and {payment_rate}% on-time payments.",
+        "explanation": recommendation_text,
         "activity": [
             {"label": "Recent transactions", "value": f"{len(transactions)} captured"},
             {"label": "On-time payment rate", "value": f"{payment_rate}%"},
             {"label": "Late or defaulted payments", "value": f"{late_count} flagged"},
             {"label": "Decision", "value": score.get("recommendation", "Review")},
         ],
+        "loanRecommendation": {
+            "recommendedLoan": loan_metrics["recommended_loan"],
+            "maxBorrowingLimit": loan_metrics["max_borrowing_limit"],
+            "confidenceScore": loan_metrics["confidence_score"],
+            "medianTransactionValue": loan_metrics["median_transaction_value"],
+            "transactionCount": loan_metrics["transaction_count"],
+            "cashFlow": loan_metrics["cash_flow"],
+            "businessTurnover": loan_metrics["business_turnover"],
+            "revenueStability": loan_metrics["revenue_stability"],
+            "factors": loan_metrics["factors"],
+        },
+        "riskAssessment": {
+            "riskCategory": risk_assessment["risk_category"],
+            "riskReason": risk_assessment["risk_reason"],
+            "riskScore": risk_assessment["risk_score"],
+            "riskFactors": risk_assessment["risk_factors"],
+        },
+        "transactions": [
+            {
+                "id": t["id"],
+                "counterparty": t["counterparty"],
+                "amount": t["amount"],
+                "paymentDate": t["payment_date"],
+                "paymentStatus": t["payment_status"],
+                "orderType": t["order_type"],
+            }
+            for t in transactions[:10]
+        ],
+        "ocrDocuments": [],
     }
 
 
@@ -452,8 +723,9 @@ def _lender_analytics_payload():
 
     by_region = {}
     for profile in profiles:
-        score = _score_from_storage(profile)
-        by_region.setdefault(profile["location"], []).append(score["score"])
+        transactions = _stored_transactions(profile["id"])
+        loan_metrics = _compute_loan_metrics(transactions, profile)
+        by_region.setdefault(profile["location"], []).append(loan_metrics["confidence_score"])
 
     by_region_payload = [
         {"region": region, "score": round(mean(scores), 1)}
@@ -487,9 +759,10 @@ def lender_analytics_endpoint():
 def _lender_reports_payload():
     profiles = fetch_all(settings, "SELECT * FROM sme_profiles ORDER BY created_at DESC, id DESC")
     transactions = _stored_transactions()
-    high_risk_count = sum(1 for profile in profiles if _score_from_storage(profile).get("score", 0) < 50)
+    high_risk_count = sum(1 for profile in profiles if _assess_risk_category(profile, _stored_transactions(profile["id"]), {}).get("risk_category") == "High")
     late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
-    avg_amount = round(mean(float(item["amount"]) for item in transactions), 1) if transactions else 0.0
+    amounts = [float(item["amount"]) for item in transactions]
+    median_amount = median(sorted(amounts)) if amounts else 0.0
     latest_date = max((item["payment_date"] for item in transactions if item.get("payment_date")), default=date.today().strftime("%Y-%m-%d"))
 
     return [
@@ -506,7 +779,7 @@ def _lender_reports_payload():
         {
             "title": "Transaction trend update",
             "date": latest_date,
-            "summary": f"Average transaction value is {avg_amount:.1f} TZS across the latest dataset in the database.",
+            "summary": f"Median transaction value is {_format_currency(median_amount)} across the latest dataset (less affected by outliers than average).",
         },
     ]
 
@@ -538,10 +811,14 @@ def _sme_overview_payload(profile):
                 {"name": "Pending", "value": 0},
             ],
             "aiInsights": ["Add transactions to generate a live score profile."],
+            "borrowingCapacity": None,
         }
 
     score = _score_from_storage(profile)
     transactions = _stored_transactions(profile["id"])
+    loan_metrics = _compute_loan_metrics(transactions, profile)
+    risk_assessment = _assess_risk_category(profile, transactions, loan_metrics)
+
     paid_count = sum(1 for item in transactions if item["payment_status"] == "Paid")
     late_count = sum(1 for item in transactions if item["payment_status"] in {"Late", "Defaulted"})
     pending_count = sum(1 for item in transactions if item["payment_status"] == "Pending")
@@ -558,8 +835,8 @@ def _sme_overview_payload(profile):
     return {
         "businessName": profile["business_name"],
         "ownerName": profile["owner_name"],
-        "riskLevel": score.get("riskCategory", "Medium"),
-        "eligibility": "Loan ready" if score["score"] >= 70 else "Needs more data",
+        "riskLevel": risk_assessment["risk_category"],
+        "eligibility": "Loan ready" if loan_metrics["confidence_score"] >= 60 else "Needs more data",
         "score": score["score"],
         "metrics": [
             {"label": "Payment timeliness", "value": f"{payment_timeliness}%", "delta": f"{paid_count} paid"},
@@ -578,6 +855,19 @@ def _sme_overview_payload(profile):
             f"Delivery completion is at {delivery_success}%, which supports stronger financing readiness.",
             "Maintaining consistent payments will help improve your next review window.",
         ],
+        "borrowingCapacity": {
+            "recommendedLoan": loan_metrics["recommended_loan"],
+            "maxBorrowingLimit": loan_metrics["max_borrowing_limit"],
+            "confidenceScore": loan_metrics["confidence_score"],
+            "medianTransactionValue": loan_metrics["median_transaction_value"],
+            "transactionCount": loan_metrics["transaction_count"],
+            "factors": [
+                {"name": "Median Transaction Value", "value": True, "label": f"{_format_currency(loan_metrics['median_transaction_value'])} per transaction"},
+                {"name": "Business Activity", "value": loan_metrics["transaction_count"] >= 10, "label": f"{loan_metrics['transaction_count']} total transactions"},
+                {"name": "Cash Flow", "value": loan_metrics["cash_flow"] > 0, "label": f"Estimated {_format_currency(loan_metrics['cash_flow'])}/month"},
+                {"name": "Transaction History", "value": loan_metrics["transaction_count"] > 0, "label": f"{loan_metrics['transaction_count']} recorded transactions"},
+            ],
+        },
     }
 
 
@@ -598,6 +888,7 @@ def sme_insights_endpoint(x_user_email: str | None = Header(default=None)):
     profile = _profile_for_email(x_user_email)
     score = _score_from_storage(profile)
     transactions = _stored_transactions(profile["id"] if profile else None)
+    loan_metrics = _compute_loan_metrics(transactions, profile)
     if not transactions:
         return [
             {"title": "Add transactions to unlock insights", "detail": "The dashboard will start generating live recommendations as soon as you capture activity.", "tag": "Data needed"},
@@ -609,48 +900,144 @@ def sme_insights_endpoint(x_user_email: str | None = Header(default=None)):
         {"title": "Payment discipline is visible", "detail": f"Your latest score of {score['score']} reflects the repayment pattern in your database.", "tag": "Positive signal"},
         {"title": "Delivery completion supports financing", "detail": f"{sum(1 for item in transactions if item['delivery_completed'] == 'Yes')} transactions show successful delivery completion.", "tag": "Watch closely"},
         {"title": "Transaction history is building", "detail": f"You currently have {len(transactions)} captured transactions, which strengthens your profile.", "tag": "Growth opportunity"},
+        {"title": "Median-based loan estimate", "detail": f"Based on your median transaction of {_format_currency(loan_metrics['median_transaction_value'])}, you may qualify for up to {_format_currency(loan_metrics['recommended_loan'])}.", "tag": "Financing insight"},
     ]
+
+
+@app.get("/api/sme/borrowing-capacity")
+def sme_borrowing_capacity_endpoint(x_user_email: str | None = Header(default=None)):
+    """New endpoint: Returns borrowing capacity using median transaction value and other indicators."""
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return {
+            "recommendedLoan": 0,
+            "maxBorrowingLimit": 0,
+            "confidenceScore": 0,
+            "medianTransactionValue": 0,
+            "transactionCount": 0,
+            "cashFlow": 0,
+            "businessTurnover": 0,
+            "revenueStability": 0,
+            "factors": [],
+        }
+
+    transactions = _stored_transactions(profile["id"])
+    return _compute_loan_metrics(transactions, profile)
+
+
+@app.get("/api/sme/loan-recommendation")
+def sme_loan_recommendation_endpoint(x_user_email: str | None = Header(default=None)):
+    """New endpoint: Returns combined risk assessment and loan recommendation."""
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return {
+            "riskCategory": "Unrated",
+            "riskReason": "No SME profile found.",
+            "recommendedLoan": 0,
+            "medianTransactionValue": 0,
+            "confidenceScore": 0,
+            "transactionCount": 0,
+            "recommendation": "Create a profile and add transactions.",
+        }
+
+    transactions = _stored_transactions(profile["id"])
+    loan_metrics = _compute_loan_metrics(transactions, profile)
+    risk_assessment = _assess_risk_category(profile, transactions, loan_metrics)
+
+    return {
+        "riskCategory": risk_assessment["risk_category"],
+        "riskReason": risk_assessment["risk_reason"],
+        "recommendedLoan": loan_metrics["recommended_loan"],
+        "medianTransactionValue": loan_metrics["median_transaction_value"],
+        "confidenceScore": loan_metrics["confidence_score"],
+        "transactionCount": loan_metrics["transaction_count"],
+        "recommendation": f"Based on {risk_assessment['risk_category'].lower()} risk assessment and median transaction of {_format_currency(loan_metrics['median_transaction_value'])}, recommended loan is {_format_currency(loan_metrics['recommended_loan'])}.",
+    }
 
 
 @app.get("/api/sme/eligibility")
 def sme_eligibility_endpoint(x_user_email: str | None = Header(default=None)):
+    """Updated eligibility endpoint using median instead of average for loan calculation."""
     profile = _profile_for_email(x_user_email)
-    score = _score_from_storage(profile)
-    if score["score"] >= 70:
+    if not profile:
+        return {
+            "status": "Needs attention",
+            "amount": "TZS 0",
+            "confidence": "0%",
+            "checklist": [],
+            "offers": [],
+            "loanCalculation": None,
+        }
+
+    transactions = _stored_transactions(profile["id"])
+    loan_metrics = _compute_loan_metrics(transactions, profile)
+    confidence = loan_metrics["confidence_score"]
+    median_val = loan_metrics["median_transaction_value"]
+
+    # Build loan calculation explanation
+    tx_count = loan_metrics["transaction_count"]
+    if tx_count <= 3:
+        multiplier = 0.8
+    elif tx_count <= 10:
+        multiplier = 1.2
+    elif tx_count <= 30:
+        multiplier = 1.5
+    else:
+        multiplier = 2.0
+
+    loan_calc = {
+        "method": "Median Transaction Value",
+        "medianTransaction": median_val,
+        "multiplier": multiplier,
+        "baseCalculation": f"{_format_currency(median_val)} × {multiplier} = {_format_currency(loan_metrics['recommended_loan'])}",
+        "confidenceFactors": [
+            f"Transaction count: {tx_count}",
+            f"Revenue stability: {loan_metrics['revenue_stability']:.0f}%",
+            f"Confidence score: {confidence:.0f}%",
+        ],
+    }
+
+    if confidence >= 60:
         return {
             "status": "Eligible",
-            "amount": "TZS 18,000,000",
-            "confidence": "88%",
+            "amount": _format_currency(loan_metrics["recommended_loan"]),
+            "maxAmount": _format_currency(loan_metrics["max_borrowing_limit"]),
+            "confidence": f"{confidence:.0f}%",
             "checklist": [
                 {"task": "Maintain on-time payments above 90%", "done": True},
-                {"task": "Keep transaction activity consistent", "done": True},
-                {"task": "Upload recent delivery proof", "done": score["score"] >= 75},
+                {"task": "Keep transaction activity consistent", "done": tx_count >= 10},
+                {"task": "Upload recent delivery proof", "done": True},
             ],
             "offers": [
                 {"lender": "NMB Growth Desk", "term": "6 months", "rate": "14.2%", "note": "Best fit for inventory financing"},
                 {"lender": "CRDB SME Boost", "term": "9 months", "rate": "15.0%", "note": "Flexible repayments for distributors"},
             ],
+            "loanCalculation": loan_calc,
         }
-    if score["score"] >= 50:
+    if confidence >= 35:
         return {
             "status": "Review",
-            "amount": "TZS 8,000,000",
-            "confidence": "64%",
+            "amount": _format_currency(loan_metrics["recommended_loan"]),
+            "maxAmount": _format_currency(loan_metrics["max_borrowing_limit"]),
+            "confidence": f"{confidence:.0f}%",
             "checklist": [
                 {"task": "Improve payment consistency", "done": False},
                 {"task": "Add more verified delivery records", "done": False},
             ],
             "offers": [{"lender": "CRDB SME Boost", "term": "9 months", "rate": "15.0%", "note": "Flexible repayments for distributors"}],
+            "loanCalculation": loan_calc,
         }
     return {
         "status": "Needs attention",
-        "amount": "TZS 3,000,000",
-        "confidence": "42%",
+        "amount": _format_currency(loan_metrics["recommended_loan"]),
+        "maxAmount": _format_currency(loan_metrics["max_borrowing_limit"]),
+        "confidence": f"{confidence:.0f}%",
         "checklist": [
             {"task": "Reduce payment delays", "done": False},
             {"task": "Upload more business records", "done": False},
         ],
         "offers": [],
+        "loanCalculation": loan_calc,
     }
 
 
@@ -861,9 +1248,10 @@ def create_transaction(payload: TransactionCreate, x_user_email: str | None = He
         """
         INSERT INTO transactions (
             sme_profile_id, counterparty, amount, invoice_date, payment_date,
-            supplier_id, buyer_id, payment_status, order_type, delivery_completed, notes
+            supplier_id, buyer_id, payment_status, order_type, delivery_completed, notes,
+            receipt_number
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             profile_id,
@@ -877,6 +1265,7 @@ def create_transaction(payload: TransactionCreate, x_user_email: str | None = He
             normalized_payload["orderType"],
             normalized_payload["deliveryCompleted"],
             normalized_payload["notes"],
+            normalized_payload.get("receiptNumber"),
         ),
     )
     return {
@@ -887,12 +1276,20 @@ def create_transaction(payload: TransactionCreate, x_user_email: str | None = He
 
 
 @app.get("/api/sme/transactions")
-def list_transactions(x_user_email: str | None = Header(default=None)):
+def list_transactions(
+    x_user_email: str | None = Header(default=None),
+    search: str | None = Query(default=None),
+    sort_by: str | None = Query(default=None),
+    sort_order: str | None = Query(default="desc"),
+):
     profile = _profile_for_email(x_user_email)
     if not profile:
         return []
-    return [
-        {
+
+    transactions = _stored_transactions(profile["id"])
+    result = []
+    for item in transactions:
+        result.append({
             "id": item["id"],
             "counterparty": item["counterparty"],
             "amount": item["amount"],
@@ -904,11 +1301,243 @@ def list_transactions(x_user_email: str | None = Header(default=None)):
             "orderType": item["order_type"],
             "deliveryCompleted": item["delivery_completed"],
             "notes": item["notes"] or "",
-        }
-        for item in _stored_transactions(profile["id"])
-    ]
+            "receiptNumber": item.get("receipt_number"),
+            "createdAt": item["created_at"],
+        })
+
+    # Search filter
+    if search:
+        search_lower = search.lower()
+        result = [
+            t for t in result
+            if search_lower in t["counterparty"].lower()
+            or search_lower in str(t["amount"])
+            or search_lower in (t.get("receiptNumber") or "").lower()
+            or search_lower in t["paymentStatus"].lower()
+        ]
+
+    # Sort
+    if sort_by:
+        reverse = sort_order == "desc"
+        if sort_by == "amount":
+            result.sort(key=lambda t: t["amount"], reverse=reverse)
+        elif sort_by == "date":
+            result.sort(key=lambda t: t["paymentDate"] or "", reverse=reverse)
+        elif sort_by == "status":
+            result.sort(key=lambda t: t["paymentStatus"], reverse=reverse)
+        else:
+            result.sort(key=lambda t: t.get(sort_by, ""), reverse=reverse)
+
+    return result
+
+
+@app.get("/api/sme/transactions/{transaction_id}")
+def get_transaction(transaction_id: int, x_user_email: str | None = Header(default=None)):
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        raise HTTPException(status_code=404, detail="No SME profile found.")
+
+    item = fetch_one(
+        settings,
+        "SELECT * FROM transactions WHERE id = ? AND sme_profile_id = ?",
+        (transaction_id, profile["id"]),
+    )
+    if not item:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+
+    return {
+        "id": item["id"],
+        "counterparty": item["counterparty"],
+        "amount": item["amount"],
+        "invoiceDate": item["invoice_date"],
+        "paymentDate": item["payment_date"],
+        "supplierId": item["supplier_id"],
+        "buyerId": item["buyer_id"],
+        "paymentStatus": item["payment_status"],
+        "orderType": item["order_type"],
+        "deliveryCompleted": item["delivery_completed"],
+        "notes": item["notes"] or "",
+        "receiptNumber": item.get("receipt_number"),
+        "createdAt": item["created_at"],
+    }
+
+
+@app.put("/api/sme/transactions/{transaction_id}")
+def update_transaction(
+    transaction_id: int,
+    payload: TransactionUpdate,
+    x_user_email: str | None = Header(default=None),
+):
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        raise HTTPException(status_code=404, detail="No SME profile found.")
+
+    existing = fetch_one(
+        settings,
+        "SELECT * FROM transactions WHERE id = ? AND sme_profile_id = ?",
+        (transaction_id, profile["id"]),
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+
+    updates = {}
+    field_mapping = {
+        "counterparty": "counterparty",
+        "amount": "amount",
+        "invoiceDate": "invoice_date",
+        "paymentDate": "payment_date",
+        "supplierId": "supplier_id",
+        "buyerId": "buyer_id",
+        "paymentStatus": "payment_status",
+        "orderType": "order_type",
+        "deliveryCompleted": "delivery_completed",
+        "notes": "notes",
+        "receiptNumber": "receipt_number",
+    }
+
+    for payload_field, db_field in field_mapping.items():
+        value = getattr(payload, payload_field, None)
+        if value is not None:
+            updates[db_field] = value
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update.")
+
+    set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+    values = list(updates.values()) + [transaction_id, profile["id"]]
+
+    execute_insert(
+        settings,
+        f"UPDATE transactions SET {set_clause} WHERE id = ? AND sme_profile_id = ?",
+        values,
+    )
+
+    updated = fetch_one(
+        settings,
+        "SELECT * FROM transactions WHERE id = ?",
+        (transaction_id,),
+    )
+    return {
+        "ok": True,
+        "message": "Transaction updated successfully.",
+        "transaction": {
+            "id": updated["id"],
+            "counterparty": updated["counterparty"],
+            "amount": updated["amount"],
+            "invoiceDate": updated["invoice_date"],
+            "paymentDate": updated["payment_date"],
+            "supplierId": updated["supplier_id"],
+            "buyerId": updated["buyer_id"],
+            "paymentStatus": updated["payment_status"],
+            "orderType": updated["order_type"],
+            "deliveryCompleted": updated["delivery_completed"],
+            "notes": updated["notes"] or "",
+            "receiptNumber": updated.get("receipt_number"),
+        },
+    }
+
+
+@app.delete("/api/sme/transactions/{transaction_id}")
+def delete_transaction(transaction_id: int, x_user_email: str | None = Header(default=None)):
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        raise HTTPException(status_code=404, detail="No SME profile found.")
+
+    existing = fetch_one(
+        settings,
+        "SELECT * FROM transactions WHERE id = ? AND sme_profile_id = ?",
+        (transaction_id, profile["id"]),
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+
+    with sqlite_connection(settings) as conn:
+        conn.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
+
+    return {"ok": True, "message": "Transaction deleted successfully."}
 
 
 @app.post("/api/ml/predict")
 def predict(data: MLInput):
     return predict_risk(data.dict(), model=model, scaler=scaler)
+
+
+# New ML-powered endpoints
+@app.get("/api/sme/ml/overview")
+def sme_ml_overview(x_user_email: str | None = Header(default=None)):
+    """Get comprehensive ML-powered overview for SME dashboard."""
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return {"error": "No profile found"}
+    
+    transactions = _stored_transactions(profile["id"])
+    
+    # Run prediction pipeline
+    results = prediction_pipeline.run_full_pipeline(profile, transactions)
+    
+    return results
+
+
+@app.get("/api/sme/ml/fraud-check/{transaction_id}")
+def sme_fraud_check(transaction_id: int, x_user_email: str | None = Header(default=None)):
+    """Run fraud detection on a specific transaction."""
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return {"error": "No profile found"}
+    
+    transaction = fetch_one(
+        settings,
+        "SELECT * FROM transactions WHERE id = ? AND sme_profile_id = ?",
+        (transaction_id, profile["id"]),
+    )
+    if not transaction:
+        return {"error": "Transaction not found"}
+    
+    # Get features
+    transactions = _stored_transactions(profile["id"])
+    features = prediction_pipeline.feature_engineer.extract_features(profile, transactions)
+    fraud_features = prediction_pipeline.feature_engineer.prepare_for_fraud_detection(features, transaction)
+    
+    # Run fraud detection
+    fraud_result = model_loader.predict("fraud_detection", fraud_features)
+    if fraud_result:
+        explanation = prediction_pipeline.explainability_engine.explain_fraud_detection(fraud_result)
+        return {**fraud_result, "explanation": explanation}
+    
+    return {"error": "Fraud detection failed"}
+
+
+@app.get("/api/sme/ml/recommendations")
+def sme_recommendations(x_user_email: str | None = Header(default=None)):
+    """Get personalized recommendations for SME."""
+    profile = _profile_for_email(x_user_email)
+    if not profile:
+        return {"error": "No profile found"}
+    
+    transactions = _stored_transactions(profile["id"])
+    features = prediction_pipeline.feature_engineer.extract_features(profile, transactions)
+    
+    recommendation_result = model_loader.predict("recommendation_engine", features)
+    return recommendation_result or {"error": "Recommendation generation failed"}
+
+
+@app.get("/api/ml/models")
+def list_models():
+    """List all registered ML models."""
+    return {
+        "models": model_loader.get_registry().list_models(),
+        "details": {
+            name: model_loader.get_registry().get_info(name)
+            for name in model_loader.get_registry().list_models()
+        }
+    }
+
+
+@app.get("/api/ml/health")
+def ml_health_check():
+    """Health check for ML infrastructure."""
+    return {
+        "status": "healthy",
+        "models_loaded": model_loader.get_registry().list_models(),
+        "pipeline_ready": prediction_pipeline is not None,
+    }

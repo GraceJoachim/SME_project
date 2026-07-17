@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Extra, Field, field_validator
-from typing import Literal
+from typing import Literal, Optional
 
 
 class MLInput(BaseModel):
@@ -27,6 +27,7 @@ class TransactionCreate(BaseModel):
     orderType: Literal["Distributor", "Supplier", "Retailer"] = "Distributor"
     deliveryCompleted: Literal["Yes", "No"] = "Yes"
     notes: str = ""
+    receiptNumber: str | None = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -47,6 +48,23 @@ class TransactionCreate(BaseModel):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    class Config:
+        extra = Extra.ignore
+
+
+class TransactionUpdate(BaseModel):
+    counterparty: str | None = None
+    amount: float | None = Field(None, ge=0.0)
+    invoiceDate: str | None = None
+    paymentDate: str | None = None
+    supplierId: str | None = None
+    buyerId: str | None = None
+    paymentStatus: Literal["Paid", "Late", "Pending", "Defaulted"] | None = None
+    orderType: Literal["Distributor", "Supplier", "Retailer"] | None = None
+    deliveryCompleted: Literal["Yes", "No"] | None = None
+    notes: str | None = None
+    receiptNumber: str | None = None
 
     class Config:
         extra = Extra.ignore
@@ -86,3 +104,25 @@ class LenderSignup(BaseModel):
 
     class Config:
         extra = Extra.ignore
+
+
+class BorrowingCapacityResponse(BaseModel):
+    recommendedLoan: float
+    maxBorrowingLimit: float
+    confidenceScore: float
+    medianTransactionValue: float
+    transactionCount: int
+    cashFlow: float
+    businessTurnover: float
+    revenueStability: float
+    factors: list[dict]
+
+
+class LoanRecommendationResponse(BaseModel):
+    riskCategory: str
+    riskReason: str
+    recommendedLoan: float
+    medianTransactionValue: float
+    confidenceScore: float
+    transactionCount: int
+    recommendation: str

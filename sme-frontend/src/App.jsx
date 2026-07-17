@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import AuthPage from './pages/AuthPage';
 import DashboardPage from './pages/DashboardPage';
 import AddTransactionPage from './pages/AddTransactionPage';
+import TransactionManagementPage from './pages/TransactionManagementPage';
 import CreditScorePage from './pages/CreditScorePage';
 import InsightsPage from './pages/InsightsPage';
 import LoanEligibilityPage from './pages/LoanEligibilityPage';
@@ -22,6 +23,7 @@ export default function App() {
         }
       >
         <Route path='/dashboard' element={<DashboardPage />} />
+        <Route path='/transactions' element={<TransactionManagementPage />} />
         <Route path='/transactions/new' element={<AddTransactionPage />} />
         <Route path='/credit-score' element={<CreditScorePage />} />
         <Route path='/insights' element={<InsightsPage />} />

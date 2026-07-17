@@ -69,18 +69,29 @@ export const insights = [
 
 export const eligibility = {
   status: 'Eligible',
-  amount: 'TZS 18,000,000',
-  confidence: '88%',
+  amount: 'TZS 8.5M',
+  maxAmount: 'TZS 11.1M',
+  confidence: '72%',
   checklist: [
     { task: 'Maintain on-time payments above 90%', done: true },
-    { task: 'Add 2 more verified delivery records', done: false },
-    { task: 'Keep weekly transaction activity consistent', done: true },
-    { task: 'Upload latest business registration file', done: false },
+    { task: 'Keep transaction activity consistent', done: false },
+    { task: 'Upload recent delivery proof', done: true },
   ],
   offers: [
     { lender: 'NMB Growth Desk', term: '6 months', rate: '14.2%', note: 'Best fit for inventory financing' },
     { lender: 'CRDB SME Boost', term: '9 months', rate: '15.0%', note: 'Flexible repayments for distributors' },
   ],
+  loanCalculation: {
+    method: 'Median Transaction Value',
+    medianTransaction: 2450000,
+    multiplier: 1.2,
+    baseCalculation: 'TZS 2.5M × 1.2 = TZS 8.5M',
+    confidenceFactors: [
+      'Transaction count: 5',
+      'Revenue stability: 68%',
+      'Confidence score: 72%',
+    ],
+  },
 };
 
 export const profile = {
